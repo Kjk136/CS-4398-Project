@@ -118,7 +118,7 @@ jobs:
         run: |
           digest=$(sha256sum "$RUNNER_TEMP/candidate.tar" | cut -d ' ' -f 1)
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
-          echo "Tested \`$GITHUB_SHA\` Ãƒâ€šÃ‚Â· candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tested \`$GITHUB_SHA\` with candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain tested main candidate
         id: upload
         if: github.repository == 'Kjk136/CS-4398-Project' && github.event_name == 'push' && github.ref == 'refs/heads/main'

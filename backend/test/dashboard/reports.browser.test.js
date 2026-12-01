@@ -180,9 +180,12 @@ test("Home exposes View results immediately after submission and hides it on res
   const { page } = await setup(t);
   await page.goto(origin + "/dashboard/home.html");
   await page.locator('input[type="file"]').setInputFiles({ name: "synthetic.exe", mimeType: "application/octet-stream", buffer: Buffer.from("synthetic browser fixture") });
-  await page.evaluate(() => sendOff());
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
   await page.waitForSelector("#view-results:not([hidden])");
   assert.equal(await page.locator("#view-results").getAttribute("href"), "reports.html?sample_id=1");
+  // The link is present as soon as the upload is accepted. Its parent is
+  // clipped during the stepped reveal, which finishes when the loading bar hides.
+  await page.locator("#retro-loading[hidden]").waitFor({ state: "attached" });
   await page.locator("#view-results").click();
   await page.waitForSelector("#scan-content:not([hidden])");
   assert.match(await page.locator("#sample-label").innerText(), /SCAN 1/);
@@ -350,7 +353,7 @@ test("Home upload persists a scan and opens Reports through the real backend API
   const apiOrigin = `http://127.0.0.1:${apiServer.address().port}`;
   await page.goto(apiOrigin + "/dashboard/home.html");
   await page.locator('input[type="file"]').setInputFiles({ name: "synthetic-stored-fixture.exe", mimeType: "application/octet-stream", buffer: Buffer.from("Synthetic dashboard fixture; mock analyzer only.") });
-  await page.evaluate(() => sendOff());
+  await page.getByRole("button", { name: "Submit", exact: true }).click();
   await page.waitForSelector("#view-results:not([hidden])");
   const reportLink = await page.locator("#view-results").getAttribute("href");
   const expectedReport = new URL(reportLink, page.url());
@@ -362,6 +365,9 @@ test("Home upload persists a scan and opens Reports through the real backend API
       diagnostics.push(response.status() + " " + new URL(response.url()).pathname);
     }
   });
+  // The link is present as soon as the upload is accepted. Its parent is
+  // clipped during the stepped reveal, which finishes when the loading bar hides.
+  await page.locator("#retro-loading[hidden]").waitFor({ state: "attached" });
   await page.locator("#view-results").click();
   try {
     await page.waitForURL(expectedReport.href);
