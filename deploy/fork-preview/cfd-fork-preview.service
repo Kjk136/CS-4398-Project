@@ -1,0 +1,26 @@
+[Unit]
+Description=Promote a verified fork release to the isolated Coin Flip Defense HTTPS preview
+After=network-online.target docker.service
+ConditionPathExists=/etc/cfd-fork-preview/enabled
+ConditionPathExists=/etc/cfd-fork-preview/github.env
+
+[Service]
+Type=oneshot
+User=cfd-preview-fetch
+Group=cfd-preview-fetch
+EnvironmentFile=/etc/cfd-fork-preview/github.env
+Environment=PATH=/opt/cfd-fork-preview/bin:/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1
+ExecStart=/usr/bin/python3 -B /opt/cfd-fork-preview/control/promote-preview.py poll
+ExecStopPost=/usr/bin/python3 -B /opt/cfd-fork-preview/control/promote-preview.py recover
+TimeoutStartSec=5min
+UMask=0022
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/cfd-fork-preview

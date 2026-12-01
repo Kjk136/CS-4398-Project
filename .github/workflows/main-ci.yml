@@ -1,0 +1,161 @@
+name: Main CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  checks:
+    name: Test and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+    env:
+      DATABASE_URL: ''
+      DATABASE_PATH: ':memory:'
+      SANDBOX_URL: ''
+      PYTHON_PATH: python3
+      PYTHONDONTWRITEBYTECODE: '1'
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci-test-only
+          POSTGRES_DB: cfd_ci
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U postgres -d cfd_ci" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - name: Enforce the fork release PR source
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SOURCE_BRANCH: ${{ github.head_ref }}
+        run: |
+          test "$SOURCE_REPO" = Kjk136/CS-4398-Project
+          test "$SOURCE_BRANCH" = dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: |
+            .github
+            backend
+            ci
+            docs
+            deploy
+            frontend
+            llm-threat-intelligence
+            malware_detection
+            ML
+            scripts
+            tests
+            website
+      - name: Select the current proposed merge or exact push commit
+        run: python3 ci/proposed_merge.py select
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.1'
+          package-manager-cache: false
+      - name: Verify the merged fork release PR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python ci/release_source.py
+      - name: Fetch pinned historical consumer sources
+        run: python ci/fetch-consumer-revisions.py
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements.txt -r malware_detection/requirements-dev.txt
+          python -m pip check
+          npm ci --prefix backend
+          backend/node_modules/.bin/playwright install --with-deps chromium
+      - name: Create disposable upload volumes for admission and persistence tests
+        run: mkdir -p "$RUNNER_TEMP/ci-uploads" "$RUNNER_TEMP/ci-pg-uploads" "$RUNNER_TEMP/packaged-uploads"
+      - name: Run project checks
+        env:
+          UPLOAD_DIR: ${{ runner.temp }}/ci-uploads
+          DASHBOARD_PYTHON_PATH: python3
+        run: |
+          python -m unittest discover -s ci -v
+          python scripts/issue_tracker.py validate
+          python -m unittest discover -s tests/contribution_tracker -v
+          python -m unittest discover -s malware_detection/tests -v
+          npm test --prefix backend
+          if [ -d backend/test/dashboard ]; then
+            (cd backend && node --test test/dashboard/*.test.js)
+          fi
+      - name: Exercise the same backend against PostgreSQL
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:ci-test-only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/cfd_ci
+          UPLOAD_DIR: ${{ runner.temp }}/ci-pg-uploads
+        run: npm run test:pg --prefix backend
+      - name: Build and verify the exact Git revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          python ci/release.py build "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar"
+          python ci/release.py verify "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar" --extract "$RUNNER_TEMP/candidate"
+      - name: Exercise the packaged website and backend
+        env:
+          UPLOAD_DIR: ${{ runner.temp }}/packaged-uploads
+        run: |
+          npm ci --omit=dev --prefix "$RUNNER_TEMP/candidate/backend"
+          node ci/browser.cjs "$RUNNER_TEMP/candidate" "$TESTED_SHA"
+          python ci/release.py verify "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar"
+      - name: Record tested archive digest
+        id: digest
+        run: |
+          python ci/proposed_merge.py verify
+          digest=$(sha256sum "$RUNNER_TEMP/candidate.tar" | cut -d ' ' -f 1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "Tested \`$TESTED_SHA\` with candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain tested main candidate
+        id: upload
+        if: github.repository == 'Kjk136/CS-4398-Project' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: candidate-${{ github.sha }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/candidate.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  provenance:
+    name: Sign tested main candidate
+    needs: checks
+    if: github.repository == 'Kjk136/CS-4398-Project' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          artifact-ids: ${{ needs.checks.outputs.artifact-id }}
+          path: ${{ runner.temp }}/tested
+          merge-multiple: true
+      - name: Verify the bytes from the test job
+        env:
+          EXPECTED_SHA256: ${{ needs.checks.outputs.sha256 }}
+        working-directory: ${{ runner.temp }}/tested
+        run: echo "$EXPECTED_SHA256  candidate.tar" | sha256sum --check --strict -
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ runner.temp }}/tested/candidate.tar
+          create-storage-record: false
