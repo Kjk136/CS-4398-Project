@@ -61,6 +61,8 @@ jobs:
             scripts
             tests
             website
+      - name: Select the current proposed merge or exact push commit
+        run: python3 ci/proposed_merge.py select
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
@@ -103,22 +105,23 @@ jobs:
         run: npm run test:pg --prefix backend
       - name: Build and verify the exact Git revision
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python ci/release.py build "$GITHUB_SHA" "$RUNNER_TEMP/candidate.tar"
-          python ci/release.py verify "$GITHUB_SHA" "$RUNNER_TEMP/candidate.tar" --extract "$RUNNER_TEMP/candidate"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          python ci/release.py build "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar"
+          python ci/release.py verify "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar" --extract "$RUNNER_TEMP/candidate"
       - name: Exercise the packaged website and backend
         env:
           UPLOAD_DIR: ${{ runner.temp }}/packaged-uploads
         run: |
           npm ci --omit=dev --prefix "$RUNNER_TEMP/candidate/backend"
-          node ci/browser.cjs "$RUNNER_TEMP/candidate" "$GITHUB_SHA"
-          python ci/release.py verify "$GITHUB_SHA" "$RUNNER_TEMP/candidate.tar"
+          node ci/browser.cjs "$RUNNER_TEMP/candidate" "$TESTED_SHA"
+          python ci/release.py verify "$TESTED_SHA" "$RUNNER_TEMP/candidate.tar"
       - name: Record tested archive digest
         id: digest
         run: |
+          python ci/proposed_merge.py verify
           digest=$(sha256sum "$RUNNER_TEMP/candidate.tar" | cut -d ' ' -f 1)
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
-          echo "Tested \`$GITHUB_SHA\` with candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tested \`$TESTED_SHA\` with candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain tested main candidate
         id: upload
         if: github.repository == 'Kjk136/CS-4398-Project' && github.event_name == 'push' && github.ref == 'refs/heads/main'

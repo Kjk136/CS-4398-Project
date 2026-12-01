@@ -29,3 +29,5 @@ sudo -u cfd-preview-fetch /usr/bin/python3 -B /opt/cfd-fork-preview/control/prom
 This command reacquires the deployment lock, restores the previous private frontend and verifies the HTTPS response. The failed or rolled-back candidate stays rejected. A new reviewed release can supersede it. Stop the polling timer with `sudo systemctl stop cfd-fork-preview.timer` if an operator has to investigate.
 
 Fork setup uses required PRs, the GitHub Actions **Test and package** check, resolved review conversations, merge commits and no bypass actors. The rules do not require writing the fork's dev commits back into Vinny's main. CI explicitly checks out the proposed merge object rather than the contributor branch alone. The post-merge gate checks the actual fork main commit again.
+
+On a reopened import, GitHub can briefly retain a merge ref for the previous base. CI waits for the advertised merge to contain the current fork base and the event’s source commit, checks out that exact revision, and verifies its parents and tree again after the packaged browser smoke. A superseded source or changed base fails the check. Push runs always use the event commit.
