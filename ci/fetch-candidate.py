@@ -10,7 +10,9 @@ import subprocess
 import tarfile
 import tempfile
 
-REPO = "Kjk136/CS-4398-Project"
+from release_source import merged_release, REPOSITORY
+
+REPO = REPOSITORY
 WORKFLOW = ".github/workflows/main-ci.yml"
 
 
@@ -28,13 +30,7 @@ def main_head():
 def release_pr(commit):
     # An associated open PR or a push to main alone cannot authorize promotion.
     rows = json.loads(gh("api", f"repos/{REPO}/commits/{commit}/pulls?per_page=100"))
-    matches = [p for p in rows if p.get("merged_at") and p["merge_commit_sha"] == commit
-               and p["base"]["ref"] == "main" and p["head"]["ref"] == "dev"
-               and p["base"]["repo"]["full_name"] == REPO and p["head"]["repo"]
-               and p["head"]["repo"]["full_name"] == REPO]
-    if len(matches) != 1:
-        raise ValueError("Current main is not the exact merge of a fork dev release PR")
-    return int(matches[0]["number"])
+    return merged_release(rows, commit)
 
 
 def fetch(directory):

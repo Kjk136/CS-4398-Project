@@ -50,7 +50,6 @@ backend/src/routes/samples.js
 backend/src/routes/signatures.js
 backend/src/server.js
 backend/src/signatures/catalog.js
-backend/src/signatures/knownHashes.js
 backend/src/signatures/learn.js
 backend/src/signatures/schema.js
 backend/src/stages/hashReputation.js
@@ -111,7 +110,6 @@ website/dashboard/signatures.js
 website/dashboard/static-evidence.css
 website/dashboard/static-evidence.js
 website/head.svg
-website/icon.svg
 website/index.html
 website/retro-loading.js
 website/retro-pages.css
