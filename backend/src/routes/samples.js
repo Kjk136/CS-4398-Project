@@ -150,7 +150,9 @@ router.get("/samples", async (req, res, next) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 20, 1), 100);
   const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
   try {
-    return res.json(await store.listSampleViews({ limit, offset, userId: req.user ? req.user.id : null }));
+    const through = req.query.through === undefined ? null : Number(req.query.through);
+    if (through !== null && (!Number.isSafeInteger(through) || through < 1)) return res.status(400).json({ error: "invalid_history_boundary" });
+    return res.json(await store.listSampleViews({ limit, offset, through, userId: req.user ? req.user.id : null }));
   } catch (err) {
     return next(err);
   }

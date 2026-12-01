@@ -10,7 +10,9 @@ class ExperimentalReportingTests(unittest.TestCase):
         first=provider_payload(report)
         report['ml_analysis'].update(score=.000123,verdict='benign',experimental_result={'prediction':0,'score':.000123})
         self.assertEqual(first,provider_payload(report))
-        self.assertFalse(first['analysis_complete'])
+        self.assertTrue(first['analysis_complete'])
+        self.assertTrue(first['model_validation_pending'])
+        self.assertFalse(first['validated_ml_complete'])
         ml=next(x['observation'] for x in first['evidence'] if x['id']=='ml.unified')
         self.assertIsNone(ml['score']);self.assertIsNone(ml['verdict'])
 

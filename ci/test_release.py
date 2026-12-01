@@ -74,15 +74,19 @@ class FetchTests(unittest.TestCase):
         fetch = runpy.run_path(str(Path(__file__).with_name("fetch-candidate.py")))["fetch"]
         sha = "a" * 40
         run = dict(id=12, event="push", head_branch="main", head_sha=sha, conclusion="success",
-                   path=".github/workflows/main-ci.yml", head_repository={"full_name": "VinnyBitties/CS-4398-Project"},
+                   path=".github/workflows/main-ci.yml", head_repository={"full_name": "Kjk136/CS-4398-Project"},
                    html_url="https://example.invalid/run/12")
 
-        for outcome in ("wrong-event", "unsigned", "superseded", "success"):
+        for outcome in ("wrong-event", "wrong-pr", "unsigned", "superseded", "success"):
             with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
                 directory = Path(tmp)
                 calls = []
                 def gh(*args):
                     calls.append(args)
+                    if args[0] == "api" and "/pulls?" in args[-1]:
+                        branch = lambda name: {"ref": name, "repo": {"full_name": "Kjk136/CS-4398-Project"}}
+                        return json.dumps([{"number": 3, "merged_at": "2026-01-01", "merge_commit_sha": sha,
+                            "base": branch("main"), "head": branch("wrong" if outcome == "wrong-pr" else "dev")}]).encode()
                     if args[0] == "api":
                         return json.dumps({"workflow_runs": [dict(run, event="pull_request") if outcome == "wrong-event" else run]}).encode()
                     if args[0] == "run":
@@ -109,7 +113,7 @@ class FetchTests(unittest.TestCase):
                             fetch(directory)
                         self.assertEqual(len(list(directory.glob(sha + "-*.tar"))), 1)
                     else:
-                        with self.assertRaises((RuntimeError, subprocess.CalledProcessError)):
+                        with self.assertRaises((RuntimeError, ValueError, subprocess.CalledProcessError)):
                             fetch(directory)
                         self.assertEqual(list(directory.glob("*.tar")), [])
                     if outcome == "wrong-event":

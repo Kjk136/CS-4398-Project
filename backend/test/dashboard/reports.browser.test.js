@@ -144,6 +144,7 @@ test("completed scan with sandbox failure shows failure and unavailable graphs",
   const sample = complete(); sample.results[1].status = "failed"; sample.results[1].error = { message: "Failed to reach sandbox service" };
   const { page } = await setup(t, { samples: [sample] });
   await page.goto(origin + "/dashboard/reports.html");
+  await page.locator(".history-item").first().click();
   await page.waitForSelector("#scan-content:not([hidden])");
   assert.equal(await page.locator("#risk-value").innerText(), "—");
   assert.match(await page.locator("#stage-list").innerText(), /Failed to reach sandbox service/);
@@ -168,6 +169,7 @@ test("historical classifiers remain readable without becoming a unified score", 
   sample.results[2].stage = "behavioral_ml"; ml.prediction_source = "heuristic"; ml.risk_score = .2; ml.anomaly_score = -.17; delete ml.threshold;
   const { page } = await setup(t, { samples: [sample] });
   await page.goto(origin + "/dashboard/reports.html");
+  await page.locator(".history-item").first().click();
   await page.waitForSelector("#scan-content:not([hidden])");
   assert.equal(await page.locator("#risk-value").innerText(), "—");
   assert.match(await page.locator("#risk-source").innerText(), /No complete combined/);
@@ -352,7 +354,7 @@ test("Home upload persists a scan and opens Reports through the real backend API
   await page.waitForSelector("#view-results:not([hidden])");
   await page.locator("#view-results").click();
   await page.waitForSelector("#scan-content:not([hidden])");
-  await page.waitForFunction(() => document.getElementById("job-status")?.textContent === "Partial analysis");
+  await page.waitForFunction(() => /Windows Sandbox (incomplete|failed)/i.test(document.getElementById("job-status")?.textContent));
   assert.equal(await page.locator("#sample-name").innerText(), "synthetic-stored-fixture.exe");
   const response = await context.request.get(apiOrigin + "/api/samples?limit=20&offset=0");
   const history = await response.json();
@@ -385,4 +387,30 @@ test("native v3 is the sole experimental score and missing inputs carry their re
     for (const selector of ["#static-ml-panel", "#legacy-model-panel", "#combined-model-panel"])
       assert.equal(await page.locator(selector).isVisible(), false);
   }
+});
+
+test("history waits for selection and a slow prior detail cannot replace the reopened report", async t => {
+  const first = complete(101), second = complete(102);
+  first.original_filename = "first-fixture.exe";
+  second.original_filename = "second-fixture.exe";
+  let unblock, started;
+  const waiting = new Promise(resolve => { unblock = resolve; });
+  const inFlight = new Promise(resolve => { started = resolve; });
+  const { page, calls } = await setup(t, { samples: [first, second], detail: async ({ id, reply }) => {
+    if (id === 101) { started(); await waiting; }
+    return reply(id === 101 ? first : second);
+  } });
+  await page.goto(origin + "/dashboard/reports.html");
+  await page.locator(".history-item").first().waitFor();
+  assert.equal(calls.details, 0);
+  await page.locator('[data-sample-id="101"]').click();
+  await inFlight;
+  await page.locator('[data-sample-id="102"]').click();
+  await page.waitForFunction(() => document.getElementById("sample-name").textContent === "second-fixture.exe");
+  const finished = page.waitForEvent("requestfinished", request => request.url().endsWith("/api/samples/101"));
+  unblock();
+  await finished;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.locator("#sample-name").innerText(), "second-fixture.exe");
+  assert.equal(new URL(page.url()).searchParams.get("sample_id"), "102");
 });

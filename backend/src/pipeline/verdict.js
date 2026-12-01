@@ -71,8 +71,6 @@ const assessors = {
           level: "malicious",
           summary: `Hash matched the reputation source${reputation.source ? ` (${reputation.source})` : ""}`,
         });
-      } else if (reputation.status === "no_match") {
-        cleared = true;
       }
     }
     const yara = report?.yara;
@@ -80,8 +78,6 @@ const assessors = {
       if (yara.matches.length) {
         const names = yara.matches.map((m) => m.rule).filter(Boolean).slice(0, 5);
         flags.push({ level: "suspicious", summary: `YARA rule match: ${names.join(", ")}` });
-      } else {
-        cleared = true;
       }
     }
     return { flags, cleared };

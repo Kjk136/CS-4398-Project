@@ -42,7 +42,7 @@
   const percent = value => Number((value * 100).toFixed(1));
   const PAGE_SIZE = 20;
   let page = 1, selected = null, historyRows = [], total = 0;
-  let historyRequest = 0, detailRequest = 0;
+  let historyRequest = 0, detailRequest = 0, historyBoundary = null;
   let timer = null, lastSample = null, paused = false;
 
   const { revealInChunks, finishReveal, finishAllReveals } = window.RetroLoading;
@@ -85,7 +85,7 @@
         element("span", date(sample.created_at), "history-date")
       );
       const status = element("span");
-      badge(status, sample.analysis_status === "partial" ? "partial" : sample.status, sample.analysis_status === "partial" ? "Partial analysis" : undefined);
+      badge(status, sample.scan_completion?.state || sample.status, ReportsData.overall(sample));
       button.append(status);
       button.addEventListener("click", () => select(String(sample.sample_id)));
       li.append(button);
@@ -103,7 +103,7 @@
     text("history-message", "Loading scans…");
     $("previous-page").disabled = $("next-page").disabled = true;
 
-    const response = await scans.list(PAGE_SIZE, (page - 1) * PAGE_SIZE);
+    const response = await scans.list(PAGE_SIZE, (page - 1) * PAGE_SIZE, historyBoundary);
     if (request !== historyRequest) return;
 
     if (!response.ok || !response.data || !Array.isArray(response.data.samples)) {
@@ -122,14 +122,14 @@
       return loadHistory();
     }
 
+    historyBoundary = response.data.through ?? historyBoundary;
     historyRows = response.data.samples;
     renderHistory();
     text("history-message", total
       ? `${total} scan${total === 1 ? "" : "s"} · newest first`
       : "No scans yet. Start a new scan from Home.");
 
-    if (!selected && historyRows.length)
-      select(String(historyRows[0].sample_id), true);
+    if (!selected && historyRows.length) notice("Select a scan to open its saved report.");
   }
 
   function select(id, replace = false) {
@@ -179,7 +179,7 @@
     if (button) badge(button, ReportsData.overall(sample) === "Partial analysis" ? "partial" : sample.status, ReportsData.overall(sample));
 
     const row = historyRows.find(item => String(item.sample_id) === id);
-    if (row) row.status = sample.status;
+    if (row) Object.assign(row, { status: sample.status, scan_completion: sample.scan_completion });
 
     notice(ReportsData.active(sample)
       ? "Scan in progress — results update every 2 seconds."
@@ -200,17 +200,19 @@
     if (vm.nativeV3) {
       const { score, threshold, reason } = vm.nativeV3;
       text("native-v3-score", score === null ? "v3 score unavailable" : score.toFixed(4));
-      text("native-v3-detail", score === null ? reason : (score >= threshold ? "At or above" : "Below") + " threshold " + threshold.toFixed(2));
+      const thresholdText = score === null ? reason : (score >= threshold ? "At or above" : "Below") + " threshold " + threshold.toFixed(2);
+      text("native-v3-detail", sample.scan_completion?.validation === "pending" && score !== null
+        ? "Scoring complete · Model validation pending · " + thresholdText : thresholdText);
     }
 
     text("sample-label",
       `SCAN ${sample.sample_id} · ${sample.submission_type === "link" ? "LINK" : "FILE"}`);
     text("sample-name", vm.name);
-    text("sample-date", `Submitted ${date(sample.created_at)}`);
+    text("sample-date", (sample.replay ? "Saved research replay · No new Windows execution · " : "") + `Submitted ${date(sample.created_at)}`);
     text("sample-timing", `Started ${date(sample.job?.started_at)} · Finished ${date(sample.job?.finished_at)} · Elapsed ${ReportsData.elapsed(sample)}` +
       (Number.isSafeInteger(sample.job?.queue_position) && sample.job.queue_position > 0 ? ` · Queue position ${sample.job.queue_position}` : ""));
     text("sample-hash", sample.sha256 || "Unavailable");
-    badge($("job-status"), ReportsData.overall(sample, vm) === "Partial analysis" ? "partial" : sample.status, ReportsData.overall(sample, vm));
+    badge($("job-status"), sample.scan_completion?.state || (ReportsData.overall(sample, vm) === "Partial analysis" ? "partial" : sample.status), ReportsData.overall(sample, vm));
 
     // NEW: render the complete stored static PE evidence.
     StaticEvidence.render(sample);
@@ -350,8 +352,13 @@
     const report = result?.report;
     const explanation = report?.explanation;
     const structured = explanation && typeof explanation === "object";
-    text("report-summary", structured ? explanation.summary : typeof explanation === "string" ? explanation :
-      report?.explanation_error || report?.reason || result?.error?.message || "No explanation is available.");
+    const narrative = structured ? explanation.summary : typeof explanation === "string" ? explanation :
+      report?.explanation_error || report?.reason || result?.error?.message || "No explanation is available.";
+    const outcome = sample.scan_completion;
+    const facts = outcome ? [ReportsData.overall(sample), outcome.scoring === "complete" ? "Scoring complete" : "",
+      outcome.validation === "pending" ? "Model validation pending" : "",
+      outcome.coverage?.external === "unavailable" ? "External reputation unavailable" : ""].filter(Boolean).join(" · ") : "";
+    text("report-summary", facts ? facts + ". " + narrative : narrative);
     text("report-provider", structured ? `${explanation.provider || "Model"} · ${explanation.model || ""} · interpretation` : "");
     $("report-findings").replaceChildren(...(structured ? explanation.findings || [] : []).map(item => element("li", `${item.kind === "observation" ? "Observation" : "Interpretation"}: ${item.text} [${(item.evidence_ids || []).join(", ")}]`)));
     $("report-techniques").replaceChildren(...(structured ? explanation.techniques || [] : []).map(item => element("li", `${item.id} — possible mapping [${(item.evidence_ids || []).join(", ")}]`)));
@@ -494,7 +501,7 @@
 
   $("previous-page").addEventListener("click", () => navigatePage(-1));
   $("next-page").addEventListener("click", () => navigatePage(1));
-  $("refresh-history").addEventListener("click", loadHistory);
+  $("refresh-history").addEventListener("click", () => { historyBoundary = null; loadHistory(); });
   $("retry-history").addEventListener("click", loadHistory);
   $("retry-detail").addEventListener("click", () => {
     notice("Reconnecting…");

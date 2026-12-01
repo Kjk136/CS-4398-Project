@@ -32,7 +32,7 @@ def valid_path(name):
     if name.startswith("website/"):
         return path.suffix.lower() in PUBLIC_TYPES and name != PUBLIC_VERSION
     if name in {"deploy/Dockerfile.app", "deploy/Dockerfile.parser", "deploy/compose.staging.yaml",
-                "deploy/Caddyfile.staging", "deploy/check-health.js", "malware_detection/rules/LICENSE"}:
+                "deploy/Caddyfile.staging", "deploy/compose.team-test.yaml", "deploy/Caddyfile.team-test", "deploy/team-test-sha256.txt", "deploy/check-health.js", "malware_detection/rules/LICENSE"}:
         return True
     if name in {"requirements.txt", "backend/package.json", "backend/package-lock.json"}:
         return True

@@ -25,8 +25,8 @@ function makeQueue(options) {
   queues.push(queue);
   return queue;
 }
-test.afterEach(() => {
-  queues.splice(0).forEach((q) => q.stop());
+test.afterEach(async () => {
+  await Promise.all(queues.splice(0).map(q => q.stop()));
 });
 
 let n = 0;

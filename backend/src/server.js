@@ -18,6 +18,7 @@ async function main() {
   // DATABASE_URL or a blocked firewall shows up here, not on the first scan.
   console.log(`Database: ${db.describe()}`);
   await db.ready;
+  await require("./store/sampleStore").backfillOutcomes();
   await db.get("SELECT 1 AS ok");
 
   const { requeued } = await queue.start();

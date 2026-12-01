@@ -91,7 +91,11 @@ def provider_payload(report):
         "stage_states": {key: value for key, value in report.get("stage_states", {}).items()
             if key in {"signature", "static_analysis", "sandbox", "unified_ml", "llm"}
             and value in {"queued", "waiting_for_inputs", "running", "complete", "failed", "unavailable", "skipped"}},
-        "analysis_complete": report.get("analysis_complete") is True and not experimental,
+        "analysis_complete": report.get("analysis_complete") is True,
+        "scoring_complete": report.get("scoring_complete") is True,
+        "model_validation_pending": experimental,
+        "reputation_coverage": {key: (report.get("scan_completion") or {}).get("coverage", {}).get(key)
+                                for key in ("catalog", "offline", "external")},
         "windows_execution_complete": (dynamic.get("collection") or {}).get("status") == "complete" and (dynamic.get("cleanup") or {}).get("status") == "complete",
         "validated_ml_complete": ml.get("status") == "complete" and not experimental,
         "experimental_ml": experimental,
@@ -113,7 +117,7 @@ def validate_output(value, payload):
         raise ValueError("Invalid report summary")
     if value["risk"] not in ("unknown", "low", "medium", "high"):
         raise ValueError("Invalid report risk")
-    if not payload["analysis_complete"] and value["risk"] == "low":
+    if (not payload["analysis_complete"] or not payload.get("validated_ml_complete")) and value["risk"] == "low":
         value["risk"] = "unknown"
     ids = {item["id"] for item in payload["evidence"]}
     attributed_ids = {item["id"] for item in payload["evidence"] if item["id"].startswith("dynamic.")
@@ -153,6 +157,10 @@ def validate_output(value, payload):
     if not payload["analysis_complete"]:
         value["limitations"].append("Analysis is incomplete; this report cannot establish that the sample is benign.")
         value["progression_gaps"].append("Missing stages prevent establishing a complete execution or attack sequence.")
+    if payload.get("scoring_complete") and payload.get("model_validation_pending"):
+        value["limitations"].append("Scoring complete. Model validation pending.")
+    if (payload.get("reputation_coverage") or {}).get("external") == "unavailable":
+        value["limitations"].append("External hash reputation was unavailable.")
     if payload.get("experimental_ml"):
         value["limitations"].extend(x for x in EXPERIMENTAL_LIMITATIONS if x not in value["limitations"])
     return value

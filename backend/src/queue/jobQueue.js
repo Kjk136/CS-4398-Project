@@ -35,6 +35,7 @@ function createQueue({ concurrency = config.jobConcurrency, runner = runPipeline
   let active = 0;
   let scheduled = false;
   let pumping = false;
+  const stopWaiters = [];
   let pumpAgain = false;
   let stopped = false;
   const waiters = new Map(); // jobId -> [resolve]
@@ -105,7 +106,7 @@ function createQueue({ concurrency = config.jobConcurrency, runner = runPipeline
         while (active < concurrency && !stopped) {
           const leaseOwner = randomUUID();
           const recovered = await store.claimRecoveryJob(workerId, leaseOwner, config.jobLeaseMs);
-          const job = recovered || await store.claimNextJob(workerId, leaseOwner, concurrency, config.jobLeaseMs);
+          const job = recovered || (!stopped && await store.claimNextJob(workerId, leaseOwner, concurrency, config.jobLeaseMs));
           if (!job) break;
           active += 1;
           work(job, Boolean(recovered));
@@ -117,6 +118,7 @@ function createQueue({ concurrency = config.jobConcurrency, runner = runPipeline
       setTimeout(kick, 5000).unref();
     } finally {
       pumping = false;
+      for (const resolve of stopWaiters.splice(0)) resolve();
     }
   }
 
@@ -182,6 +184,8 @@ function createQueue({ concurrency = config.jobConcurrency, runner = runPipeline
     stop() {
       stopped = true;
       clearInterval(poll);
+      // A caller resetting its store must wait for any claim already in the database.
+      return pumping ? new Promise(resolve => stopWaiters.push(resolve)) : Promise.resolve();
     },
 
     stats() {

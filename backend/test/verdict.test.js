@@ -1,11 +1,11 @@
 "use strict";
 
 const { resetDb } = require("./helpers/testDb");
-resetDb();
 
 const path = require("node:path");
 const test = require("node:test");
 const assert = require("node:assert/strict");
+test.before(resetDb);
 const request = require("supertest");
 const { computeVerdict } = require("../src/pipeline/verdict");
 const { createApp } = require("../src/app");
@@ -83,8 +83,9 @@ test("hash reputation and YARA in the static report", () => {
     computeVerdict(done(ok("static_analysis", { yara: { status: "completed", matches: [{ rule: "Injector" }] } }))).level,
     "suspicious"
   );
-  assert.equal(computeVerdict(done(ok("static_analysis", { yara: { status: "completed", matches: [] } }))).level, "clean");
-  // YARA that couldn't run is not a check.
+  assert.equal(computeVerdict(done(ok("static_analysis", { yara: { status: "completed", matches: [] } }))).level, "unknown");
+  assert.equal(computeVerdict(done(ok("static_analysis", { hash_reputation: { status: "no_match" } }))).level, "unknown");
+  // YARA that could not run is not a check.
   assert.equal(computeVerdict(done(ok("static_analysis", { yara: { status: "missing_rules", matches: [] } }))).level, "unknown");
 });
 

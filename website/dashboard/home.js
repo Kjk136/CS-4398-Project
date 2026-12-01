@@ -78,6 +78,7 @@ function render(sample) {
   renderMainCoin(ReportsData.active(sample));
   const missing = vm.stages.filter(s => s.status !== "complete").map(s => `${s.label}: ${s.detail}`);
   $("scan-message").textContent = ReportsData.active(sample) ? "Results update from saved server state. No completion estimate is available." :
+    sample.scan_completion ? overall + ". Open the report for stage results and coverage." :
     overall === "Partial analysis" ? "Partial analysis. " + missing.join(" ") : "All five stages completed. Review the evidence and model limitations in the saved report.";
   $("view-results").href = "reports.html?sample_id=" + encodeURIComponent(sample.sample_id); $("view-results").hidden = false;
 }

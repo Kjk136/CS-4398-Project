@@ -1,4 +1,5 @@
 "use strict";
+const { scanOutcome } = require("../pipeline/contract");
 
 /**
  * Builds the input for the LLM/Threat Intelligence component
@@ -112,6 +113,8 @@ function collectIndicators(sample, reports) {
 }
 
 function buildLlmInput(sample, reports = {}, stageStates = {}) {
+  const outcome = scanOutcome(sample.submission_type, "completed", Object.entries(stageStates).map(
+    ([stage, status]) => ({ stage, status, report: reports[stage] })));
   const ml = reports.unified_ml || {};
   const experimental = ml.mode === "experimental";
 
@@ -141,8 +144,8 @@ function buildLlmInput(sample, reports = {}, stageStates = {}) {
       experimental_ml: experimental,
       dynamic_analysis: dynamic,
       stage_states: stageStates,
-      analysis_complete: Boolean(!experimental && sandbox?.collection?.status === "complete" && reports.unified_ml?.status === "complete" && reports.static_analysis &&
-        ["signature", "static_analysis", "sandbox", "unified_ml"].every(name => stageStates[name] === "complete")),
+      scan_completion: outcome, scoring_complete: outcome.scoring === "complete",
+      analysis_complete: outcome.state === "complete",
       model_limitations: ml.limitations || ["No approved paired-data combined model is installed; no classifier verdict is available."],
     },
     indicators: collectIndicators(sample, reports),

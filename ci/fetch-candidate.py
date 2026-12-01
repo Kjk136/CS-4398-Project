@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 
-REPO = "VinnyBitties/CS-4398-Project"
+REPO = "Kjk136/CS-4398-Project"
 WORKFLOW = ".github/workflows/main-ci.yml"
 
 
@@ -23,6 +23,18 @@ def main_head():
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("Invalid main commit from GitHub")
     return sha
+
+
+def release_pr(commit):
+    # An associated open PR or a push to main alone cannot authorize promotion.
+    rows = json.loads(gh("api", f"repos/{REPO}/commits/{commit}/pulls?per_page=100"))
+    matches = [p for p in rows if p.get("merged_at") and p["merge_commit_sha"] == commit
+               and p["base"]["ref"] == "main" and p["head"]["ref"] == "dev"
+               and p["base"]["repo"]["full_name"] == REPO and p["head"]["repo"]
+               and p["head"]["repo"]["full_name"] == REPO]
+    if len(matches) != 1:
+        raise ValueError("Current main is not the exact merge of a fork dev release PR")
+    return int(matches[0]["number"])
 
 
 def fetch(directory):
@@ -39,6 +51,7 @@ def fetch(directory):
                     and r["path"] == WORKFLOW and r["head_repository"]["full_name"] == REPO), None)
         if run is None:
             raise RuntimeError(f"No successful Main CI push run for current main {commit}")
+        pr = release_pr(commit)
         run_id = str(int(run["id"]))
         with tempfile.TemporaryDirectory(dir=directory) as scratch:
             gh("run", "download", run_id, "--repo", REPO, "--name", f"candidate-{commit}-{run_id}", "--dir", scratch)
@@ -57,11 +70,11 @@ def fetch(directory):
                 raise RuntimeError("Main advanced during verification; retry against the new head")
             target = directory / f"{commit}-{digest}.tar"
             os.replace(archive, target)
-        print(json.dumps({"commit": commit, "sha256": digest, "archive": str(target), "run": run["html_url"]}))
+        return {"commit": commit, "sha256": digest, "archive": str(target), "run": run["html_url"], "run_id": int(run_id), "release_pr": pr}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Private staging spool")
     os.umask(0o077)
-    fetch(parser.parse_args().directory.resolve())
+    print(json.dumps(fetch(parser.parse_args().directory.resolve())))

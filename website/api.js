@@ -50,7 +50,7 @@ const scans = {
 	},
 	submitLink: (url) => api("/links", { method: "POST", body: { url } }),
 	get: (id) => api("/samples/" + encodeURIComponent(id)),
-	list: (limit = 20, offset = 0) => api("/samples?limit=" + encodeURIComponent(limit) + "&offset=" + encodeURIComponent(offset)),
+	list: (limit = 20, offset = 0, through = null) => api("/samples?limit=" + encodeURIComponent(limit) + "&offset=" + encodeURIComponent(offset) + (through ? "&through=" + encodeURIComponent(through) : "")),
 };
 
 function errorMessage(res, fallback) {

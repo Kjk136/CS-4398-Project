@@ -104,8 +104,13 @@
       synthetic: Boolean(telemetry.source && telemetry.source.metadata && telemetry.source.metadata.synthetic === true),
       stages: STAGES.map(([key, label]) => {
         const result = stage(sample, key);
-        const status = result && ["queued", "waiting_for_inputs", "running", "complete", "failed", "unavailable", "partial", "skipped"].includes(result.status) ? result.status : "not_recorded";
-        const detail = result?.reason || result?.error?.message || result?.report?.reason || result?.report?.explanation_error ||
+        const inferenceComplete = key === "unified_ml" && sample.scan_completion?.scoring === "complete";
+        const status = inferenceComplete ? "complete" : result && ["queued", "waiting_for_inputs", "running", "complete", "failed", "unavailable", "partial", "skipped"].includes(result.status) ? result.status : "not_recorded";
+        const coverage = sample.scan_completion?.coverage;
+        const statusDetail = inferenceComplete && sample.scan_completion.validation === "pending"
+          ? "Scoring complete. Model validation pending." : key === "signature" && coverage
+          ? `Local catalog: ${coverage.catalog.replaceAll("_", " ")}. VirusTotal: ${coverage.external.replaceAll("_", " ")}${coverage.external_reason ? " (" + coverage.external_reason + ")" : ""}.` : "";
+        const detail = statusDetail || result?.reason || result?.error?.message || result?.report?.reason || result?.report?.explanation_error ||
           (status === "complete" ? key === "signature" ? signatureMatch ? "Known signature matched." : "No known signature matched; this is not an overall clean verdict." :
             key === "static_analysis" ? "Static file evidence saved." : key === "sandbox" ? "Windows observations collected; review collection provenance." :
             key === "unified_ml" ? "Combined model result saved." : "Report generated from the available evidence." :
@@ -116,7 +121,17 @@
     };
   }
   const STATUS_LABELS = { queued:"Queued", waiting_for_inputs:"Waiting for inputs", running:"Running", complete:"Complete", failed:"Failed", unavailable:"Unavailable", skipped:"Skipped", partial:"Partial", not_recorded:"Not recorded" };
-  function overall(sample, vm = view(sample)) {
+  function overall(sample, vm) {
+    const outcome = sample.scan_completion;
+    if (outcome) {
+      if (outcome.state === "complete") return "Done";
+      const stage = outcome.failed?.[0] || outcome.missing?.[0];
+      const label = STAGES.find(([name]) => name === stage)?.[1] || stage;
+      if (outcome.state === "failed") return label ? label + " failed" : "Failed";
+      if (outcome.state === "incomplete") return label ? label + " incomplete" : "Incomplete";
+      return STATUS_LABELS[outcome.state] || "Unavailable";
+    }
+    vm ||= view(sample);
     if (active(sample)) return sample.status === "queued" ? "Queued" : "Running";
     return sample.analysis_status === "complete" && vm.stages.every(s => s.status === "complete") ? "Analysis complete" : "Partial analysis";
   }

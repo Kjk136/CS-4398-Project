@@ -63,10 +63,13 @@ backend/src/store/sampleStore.js
 backend/src/store/signatureStore.js
 backend/src/store/userStore.js
 deploy/Caddyfile.staging
+deploy/Caddyfile.team-test
 deploy/Dockerfile.app
 deploy/Dockerfile.parser
 deploy/check-health.js
 deploy/compose.staging.yaml
+deploy/compose.team-test.yaml
+deploy/team-test-sha256.txt
 frontend/landing/api.js
 frontend/landing/head.svg
 frontend/landing/index.html
@@ -87,6 +90,7 @@ malware_detection/requirements.txt
 malware_detection/rules/LICENSE
 malware_detection/rules/wannacry.yar
 malware_detection/service.py
+malware_detection/update_reputation.py
 malware_detection/validate_report.py
 malware_detection/yara_scan.py
 requirements.txt

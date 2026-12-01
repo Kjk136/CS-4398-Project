@@ -17,7 +17,7 @@ const { computeVerdict } = require("../pipeline/verdict");
 const config = require("../config");
 const fs = require("node:fs");
 const path = require("node:path");
-const { STAGES, TERMINAL, analysisRunId } = require("../pipeline/contract");
+const { STAGES, TERMINAL, analysisRunId, scanOutcome, OUTCOME_VERSION } = require("../pipeline/contract");
 
 async function initializeResults(tx, sampleId, jobId, runKind = "pipeline") {
   const sample = await tx.get("SELECT submission_type FROM samples WHERE id = ?", [sampleId]);
@@ -108,8 +108,9 @@ function createLinkSample({ sha256, url, userId = null }) {
 }
 
 function getSampleRow(id) {
-  return db.get(`SELECT s.*, EXISTS (SELECT 1 FROM native_v3_preview_samples p WHERE p.sample_id = s.id) AS native_v3_preview
-    FROM samples s WHERE s.id = ?`, [id]);
+  return db.get(`SELECT s.*, o.pipeline_job_id AS outcome_job_id, o.outcome_json AS saved_outcome,
+    EXISTS (SELECT 1 FROM native_v3_preview_samples p WHERE p.sample_id = s.id) AS native_v3_preview
+    FROM samples s LEFT JOIN scan_outcomes o ON o.sample_id = s.id WHERE s.id = ?`, [id]);
 }
 
 /** Whether `userId` (null = guest) may see this sample: only its own submitter. */
@@ -144,7 +145,7 @@ async function getSampleView(id) {
       queuePosition = Number(ahead.n);
     }
   }
-  const originalJob = job?.run_kind === "llm" ? await db.get("SELECT id FROM jobs WHERE sample_id = ? AND run_kind = 'pipeline' ORDER BY id DESC LIMIT 1", [sample.id]) : job;
+  const originalJob = job?.run_kind === "llm" ? await db.get("SELECT id, status FROM jobs WHERE sample_id = ? AND run_kind = 'pipeline' ORDER BY id DESC LIMIT 1", [sample.id]) : job;
   const state = job?.status === "queued" ? "queued" : job?.status === "running" ? "running" :
     current.every(r => r.status === "complete" || r.status === "skipped") ? "complete" : "partial";
 
@@ -186,26 +187,94 @@ async function getSampleView(id) {
   };
   // Null while queued/running. See src/pipeline/verdict.js for the rules.
   if (sample.native_v3_preview || config.unifiedMlMode === "native-v3") view.experimental_ml_display = "native-v3";
+  const saved = parseJson(sample.saved_outcome);
+  if (saved?.version === OUTCOME_VERSION && sample.outcome_job_id === (originalJob?.id ?? null) &&
+      !["queued", "running"].includes(originalJob?.status) && !["queued", "running"].includes(saved.state)) {
+    const { verdict, ...completion } = saved;
+    view.scan_completion = completion;
+  } else {
+    view.scan_completion = scanOutcome(sample.submission_type, originalJob?.status || "completed", current);
+  }
+  const provenance = current.find(r => r.stage === "static_analysis")?.report?.replay_provenance;
+  const binding = current.find(r => r.stage === "sandbox")?.report?.evidence_binding;
+  if (provenance?.kind === "research_replay" && binding?.run_id && provenance.source_run_id === binding.run_id && binding.sha256 === sample.sha256) {
+    view.replay = { source: "Saved research capture", source_run_id: binding.run_id, fresh_windows_execution: false };
+    if (view.job) view.job.analysis_run_id = binding.run_id;
+  }
   view.verdict = computeVerdict(view);
   return view;
 }
 
-/** Scan history for one user, or for guests when userId is null. */
-async function listSampleViews({ limit, offset, userId = null }) {
-  // IS NOT DISTINCT FROM also matches NULL = NULL, so null lists guest scans.
-  const [count, rows] = await Promise.all([
-    db.get("SELECT CAST(COUNT(*) AS INTEGER) AS n FROM samples WHERE user_id IS NOT DISTINCT FROM ?", [userId]),
-    db.all(
-      "SELECT id FROM samples WHERE user_id IS NOT DISTINCT FROM ? ORDER BY id DESC LIMIT ? OFFSET ?",
-      [userId, limit, offset]
-    ),
-  ]);
-  return {
-    total: Number(count.n),
-    limit,
-    offset,
-    samples: await Promise.all(rows.map((row) => getSampleView(row.id))),
-  };
+// Only bounded status and coverage fields are materialized. History never reads telemetry.
+async function persistOutcome(tx, sampleId) {
+  const sample = await tx.get("SELECT submission_type FROM samples WHERE id = ?" +
+    (db.dialect === "postgres" ? " FOR UPDATE" : ""), [sampleId]);
+  if (!sample) return;
+  const pipeline = await tx.get("SELECT id, status FROM jobs WHERE sample_id = ? AND run_kind = 'pipeline' ORDER BY id DESC LIMIT 1", [sampleId]);
+  const jsonField = key => db.dialect === "postgres" ? `report_json->'${key}'` :
+    `CASE WHEN json_valid(report_json) THEN json_extract(report_json, '$.${key}') END`;
+  const nestedStatus = key => db.dialect === "postgres" ? `report_json->'${key}'->>'status'` :
+    `CASE WHEN json_valid(report_json) THEN json_extract(report_json, '$.${key}.status') END`;
+  const selected = await tx.all(`SELECT stage, status, error_message,
+    CASE WHEN stage IN ('signature','unified_ml','file_type','content_analysis','behavioral_ml') THEN report_json ELSE NULL END AS measurement,
+    CASE WHEN stage = 'static_analysis' THEN ${jsonField("hash_reputation")} END AS offline,
+    CASE WHEN stage = 'static_analysis' THEN ${jsonField("yara")} END AS yara,
+    CASE WHEN stage = 'sandbox' THEN ${nestedStatus("collection")} END AS collection_status,
+    CASE WHEN stage = 'sandbox' THEN ${nestedStatus("cleanup")} END AS cleanup_status
+    FROM results WHERE sample_id = ? ORDER BY id`,
+    [sampleId]);
+  const stages = selected.map(row => {
+    let report = parseJson(row.measurement);
+    if (row.stage === "static_analysis") report = { hash_reputation: parseJson(row.offline), yara: parseJson(row.yara) };
+    if (row.stage === "sandbox") report = { collection: { status: row.collection_status }, cleanup: { status: row.cleanup_status } };
+    return { stage: row.stage, status: row.status, report };
+  });
+  const outcome = scanOutcome(sample.submission_type, pipeline?.status || "completed", stages);
+  const last = new Map(stages.map(row => [row.stage, row.status]));
+  const analysisStatus = STAGES.every(stage => ["complete", "skipped"].includes(last.get(stage))) ? "complete" : "partial";
+  outcome.verdict = computeVerdict({ status: pipeline?.status || "completed", analysis_status: analysisStatus, results: stages });
+  await tx.run(`INSERT INTO scan_outcomes (sample_id, pipeline_job_id, outcome_json) VALUES (?, ?, ?)
+    ON CONFLICT (sample_id) DO UPDATE SET pipeline_job_id = excluded.pipeline_job_id, outcome_json = excluded.outcome_json`,
+    [sampleId, pipeline?.id ?? null, JSON.stringify(outcome)]);
+}
+
+async function backfillOutcomes() {
+  // A bounded transaction per sample makes a partial migration safe to resume.
+  let after = 0;
+  const version = db.dialect === "postgres" ? "CAST(o.outcome_json AS JSONB)->>'version'" :
+    "CAST(json_extract(o.outcome_json, '$.version') AS TEXT)";
+  for (;;) {
+    const rows = await db.all(`SELECT s.id FROM samples s LEFT JOIN scan_outcomes o ON o.sample_id = s.id
+      WHERE s.id > ? AND ${version} IS DISTINCT FROM ? ORDER BY s.id LIMIT 100`, [after, String(OUTCOME_VERSION)]);
+    if (!rows.length) return;
+    for (const row of rows) await db.transaction(tx => persistOutcome(tx, row.id));
+    after = rows.at(-1).id;
+  }
+}
+
+async function listSampleViews({ limit, offset, userId = null, through = null }) {
+  const boundary = through === null ? "" : " AND s.id <= ?";
+  const params = through === null ? [userId] : [userId, through];
+  const count = await db.get("SELECT CAST(COUNT(*) AS INTEGER) AS n, MAX(s.id) AS newest FROM samples s WHERE s.user_id IS NOT DISTINCT FROM ?" + boundary, params);
+  // Pin the first page, including direct links to later pages, before fetching names.
+  const anchor = through ?? count.newest;
+  const rows = anchor == null ? [] : await db.all(`SELECT s.id AS sample_id, s.submission_type, s.original_filename, s.submitted_url, s.created_at,
+        j.status, p.id AS pipeline_id, p.status AS pipeline_status, o.pipeline_job_id, o.outcome_json
+      FROM samples s
+      LEFT JOIN jobs j ON j.id = (SELECT MAX(id) FROM jobs WHERE sample_id = s.id)
+      LEFT JOIN jobs p ON p.id = (SELECT MAX(id) FROM jobs WHERE sample_id = s.id AND run_kind = 'pipeline')
+      LEFT JOIN scan_outcomes o ON o.sample_id = s.id
+      WHERE s.user_id IS NOT DISTINCT FROM ? AND s.id <= ? ORDER BY s.id DESC LIMIT ? OFFSET ?`, [userId, anchor, limit, offset]);
+  return { total: Number(count.n), limit, offset, through: anchor, samples: rows.map(row => {
+    const { pipeline_id, pipeline_status, pipeline_job_id, outcome_json, ...summary } = row;
+    const state = pipeline_status || "completed";
+    const saved = pipeline_id === pipeline_job_id && parseJson(outcome_json);
+    // Active jobs without a terminal snapshot remain independently discoverable.
+    const current = saved && !["queued","running"].includes(saved.state) ? saved :
+      { state: ["queued","running","failed"].includes(state) ? state : "incomplete", failed: [], missing: [] };
+    return { ...summary, status: row.status || "completed", verdict: ["queued", "running"].includes(row.status) ? null : saved?.verdict ?? null,
+      scan_completion: { state: current.state, failed: current.failed, missing: current.missing } };
+  }) };
 }
 
 // ---- jobs --------------------------------------------------------------------
@@ -256,6 +325,7 @@ async function cancelJob(sampleId) {
     await tx.run("UPDATE jobs SET status = 'failed', error_message = 'Cancelled before execution', finished_at = ? WHERE sample_id = ? AND status = 'queued'", [db.now(), sampleId]);
     await tx.run("UPDATE results SET status = 'skipped', error_message = ?, finished_at = ? WHERE sample_id = ? AND status IN ('queued', 'waiting_for_inputs') AND job_id IN (SELECT id FROM jobs WHERE sample_id = ? AND status = 'failed')",
       [JSON.stringify({ code: "CANCELLED", message: "Cancelled before execution." }), db.now(), sampleId, sampleId]);
+    await persistOutcome(tx, sampleId);
   });
 }
 
@@ -272,6 +342,8 @@ async function finishJob(id, status, errorMessage, leaseOwner = null) {
     if (outcome.changes) {
       await tx.run("UPDATE results SET status = CASE WHEN status = 'running' THEN 'failed' ELSE 'skipped' END, error_message = ?, finished_at = ? WHERE job_id = ? AND status IN ('queued', 'waiting_for_inputs', 'running')",
         [JSON.stringify({ code: "PIPELINE_ENDED", message: errorMessage || "The job ended before this stage recorded a result." }), db.now(), id]);
+      const job = await tx.get("SELECT sample_id FROM jobs WHERE id = ?", [id]);
+      await persistOutcome(tx, job.sample_id);
     }
     return outcome;
   });
@@ -321,12 +393,20 @@ async function retryLlm(sampleId) {
   });
 }
 
-async function finishResult(id, { status, signatureMatch = null, reportJson = null, errorMessage = null }, job = null, executor = db) {
+async function finishResult(id, measurement, job = null, executor = db) {
+  const { status, signatureMatch = null, reportJson = null, errorMessage = null } = measurement;
+  if (executor === db && TERMINAL.has(status)) {
+    return db.transaction(tx => finishResult(id, measurement, job, tx));
+  }
   const result = await executor.run(
     "UPDATE results SET status = ?, signature_match = ?, report_json = ?, error_message = ?, started_at = CASE WHEN ? = 'running' AND started_at IS NULL THEN ? ELSE started_at END, finished_at = ? WHERE id = ?" + (job?.lease_owner ? " AND job_id IN (SELECT id FROM jobs WHERE id = ? AND status = 'running' AND lease_owner = ?)" : ""),
     [status, signatureMatch, reportJson, errorMessage, status, db.now(), TERMINAL.has(status) ? db.now() : null, id, ...(job?.lease_owner ? [job.id, job.lease_owner] : [])]
   );
   if (job?.lease_owner && result.changes !== 1) throw leaseLost();
+  if (result.changes && TERMINAL.has(status)) {
+    const row = await executor.get("SELECT sample_id FROM results WHERE id = ?", [id]);
+    await persistOutcome(executor, row.sample_id);
+  }
   return result;
 }
 
@@ -398,6 +478,7 @@ async function deferJob(job, stage, error, { provider = false, clearIntent = fal
     const delay = provider ? Math.min(300000, 5000 * (2 ** Math.min(count, 16))) : 15000;
     await tx.run("UPDATE jobs SET status = 'queued', lease_owner = NULL, heartbeat_at = NULL, resume_stage = ?, wait_code = ?, wait_reason = ?, next_attempt_at = ?, retry_counts_json = ?, dispatch_intent_json = ? WHERE id = ?",
       [stage, error.code || "DEPENDENCY_WAIT", error.message || "Waiting for a dependency.", new Date(Date.now() + delay).toISOString(), JSON.stringify(retries), clearIntent ? null : row.dispatch_intent_json, job.id]);
+    await persistOutcome(tx, job.sample_id);
     return true;
   });
 }
@@ -424,6 +505,7 @@ async function resumeRecoveredJob(job) {
     if (row.cancel_requested) {
       await tx.run("UPDATE jobs SET status = 'failed', finished_at = ?, wait_code = NULL, wait_reason = NULL, error_message = 'Cancelled after execution/cleanup reconciliation.' WHERE id = ?", [db.now(), job.id]);
       await tx.run("UPDATE results SET status = 'skipped', error_message = ?, finished_at = ? WHERE job_id = ? AND status IN ('queued','waiting_for_inputs','running')", [JSON.stringify({ code: "CANCELLED", message: "Cancelled after execution/cleanup reconciliation." }), db.now(), job.id]);
+      await persistOutcome(tx, job.sample_id);
       return;
     }
     await tx.run("UPDATE jobs SET status = 'queued', lease_owner = NULL, heartbeat_at = NULL, wait_code = 'RECOVERED', wait_reason = 'Persisted evidence recovered; waiting for dispatch to resume.', next_attempt_at = NULL WHERE id = ?", [job.id]);
@@ -435,6 +517,7 @@ async function retryExecutionAfterCleanup(job) {
     const row = await owned(tx, job);
     await tx.run("UPDATE jobs SET status = 'failed', finished_at = ?, wait_code = NULL, wait_reason = NULL, error_message = 'Controller proved terminal failure and complete cleanup.' WHERE id = ?", [db.now(), job.id]);
     await tx.run("UPDATE results SET status = 'failed', error_message = ?, finished_at = ? WHERE job_id = ? AND status IN ('running','queued','waiting_for_inputs')", [JSON.stringify({ code: "INTERRUPTED", message: "Controller proved this attempt failed and cleanup completed." }), db.now(), job.id]);
+    await persistOutcome(tx, job.sample_id);
     if (row.cancel_requested || row.execution_attempt >= 2) return null;
     const id = await tx.insert("INSERT INTO jobs (sample_id, worker_id, recovery_version, execution_attempt, recovery_parent_id, wait_code, wait_reason) VALUES (?, ?, 1, ?, ?, 'EXECUTION_RETRY', 'Previous attempt cleanup verified; a fresh execution identity is queued.')", [row.sample_id, config.workerId, row.execution_attempt + 1, row.id]);
     await initializeResults(tx, row.sample_id, id);
@@ -461,7 +544,7 @@ module.exports = {
   getSampleRow,
   getSampleView,
   canView,
-  listSampleViews,
+  listSampleViews, backfillOutcomes,
   getJob,
   finishJob,
   requeueRunningJobs,

@@ -58,7 +58,7 @@ test("fixture upload, pending warning, reviewer approval, repeat match, revocati
     await page.getByRole("button", { name: "Submit", exact: true }).click();
     await page.locator("#view-results").click();
     await page.waitForSelector("#scan-content:not([hidden])");
-    await page.waitForFunction(() => /partial analysis|analysis complete/i.test(document.getElementById("job-status").textContent));
+    await page.waitForFunction(() => /Static Analysis incomplete/i.test(document.getElementById("job-status").textContent));
   }
   await upload("browser-fixture.exe");
   assert.match(await page.locator("#learning-status").innerText(), /unconfirmed/i);

@@ -39,9 +39,13 @@ class ReportingTests(unittest.TestCase):
             validate_output(output, provider_payload({}))
 
     def test_supported_mapping_is_possible_and_evidence_linked(self):
-        payload = provider_payload({"dynamic_analysis": {"telemetry": {"remote_threads": [{"source": "benign fixture"}]}}})
+        telemetry = {"remote_threads": [{"source": "benign fixture"}]}
+        unbound = provider_payload({"dynamic_analysis": {"telemetry": telemetry}})
+        payload = provider_payload({"dynamic_analysis": {"attribution": {"status": "complete", "scope": "verified_sample_process_tree"}, "telemetry": telemetry}})
         output = self.base_output()
         output["techniques"] = [{"id": "T1055", "evidence_ids": ["dynamic.remote_thread"], "confidence": "possible"}]
+        with self.assertRaisesRegex(ValueError, "Unsupported ATT&CK mapping"):
+            validate_output(output, unbound)
         self.assertEqual(validate_output(output, payload)["techniques"][0]["id"], "T1055")
         output["techniques"][0]["confidence"] = "confirmed"
         with self.assertRaises(ValueError):

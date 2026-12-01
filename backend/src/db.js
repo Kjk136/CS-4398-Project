@@ -23,6 +23,9 @@ const { signatureSchema } = require("./signatures/schema");
 const RECOVERY_COLUMNS = [["next_attempt_at", "TEXT"], ["wait_code", "TEXT"], ["wait_reason", "TEXT"],
   ["resume_stage", "TEXT"], ["recovery_parent_id", "INTEGER"], ["execution_attempt", "INTEGER NOT NULL DEFAULT 1"],
   ["recovery_version", "INTEGER NOT NULL DEFAULT 0"], ["retry_counts_json", "TEXT"], ["dispatch_intent_json", "TEXT"]];
+const OUTCOME_SCHEMA = `CREATE TABLE IF NOT EXISTS scan_outcomes (
+  sample_id INTEGER PRIMARY KEY REFERENCES samples(id) ON DELETE CASCADE,
+  pipeline_job_id INTEGER, outcome_json TEXT NOT NULL);`;
 const READINESS_SCHEMA = `CREATE TABLE IF NOT EXISTS readiness_generations (
   qualification_sha256 TEXT PRIMARY KEY, generation BIGINT NOT NULL, lease_sha256 TEXT NOT NULL,
   boot_id TEXT NOT NULL, observed_at TEXT NOT NULL);`;
@@ -252,6 +255,7 @@ function migrateSqlite(sqlite) {
     if (!columns("scheduler_state").includes(name)) sqlite.exec(`ALTER TABLE scheduler_state ADD COLUMN ${name} TEXT`);
   }
   sqlite.exec(READINESS_SCHEMA);
+  sqlite.exec(OUTCOME_SCHEMA);
   sqlite.exec("CREATE INDEX IF NOT EXISTS idx_samples_user_id ON samples (user_id, id)");
   sqlite.exec("CREATE INDEX IF NOT EXISTS idx_jobs_worker_status ON jobs (worker_id, status, id)");
 }
@@ -406,6 +410,7 @@ function createPostgres() {
       await client.query("SELECT pg_advisory_lock(4398)");
       try {
         await client.query(POSTGRES_SCHEMA);
+        await client.query(OUTCOME_SCHEMA);
         await client.query(signatureSchema("postgres"));
       } finally {
         await client.query("SELECT pg_advisory_unlock(4398)");
