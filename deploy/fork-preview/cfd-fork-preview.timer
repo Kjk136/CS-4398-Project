@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for a newly accepted fork release
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=90s
+AccuracySec=5s
+Unit=cfd-fork-preview.service
+
+[Install]
+WantedBy=timers.target
