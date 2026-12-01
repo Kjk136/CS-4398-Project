@@ -27,8 +27,13 @@ def valid_path(name):
         return False
     if any(p.startswith(".") or p.lower() in EXCLUDED_DIRS for p in path.parts):
         return False
+    if name.startswith(("frontend/landing/", "frontend/layout/")):
+        return path.suffix.lower() in PUBLIC_TYPES
     if name.startswith("website/"):
         return path.suffix.lower() in PUBLIC_TYPES and name != PUBLIC_VERSION
+    if name in {"deploy/Dockerfile.app", "deploy/Dockerfile.parser", "deploy/compose.staging.yaml",
+                "deploy/Caddyfile.staging", "deploy/check-health.js", "malware_detection/rules/LICENSE"}:
+        return True
     if name in {"requirements.txt", "backend/package.json", "backend/package-lock.json"}:
         return True
     return name.startswith(("backend/src/", "backend/scripts/", "backend/signatures/", "malware_detection/",
@@ -49,7 +54,7 @@ def input_files(commit):
     required = {"website/index.html", "website/dashboard/home.html", "backend/src/server.js",
                 "backend/package.json", "backend/package-lock.json"}
     # Demand an explicit decision when a new public asset or backend module is introduced.
-    roots = ["website", "backend/src", "backend/scripts", "backend/signatures"]
+    roots = ["frontend", "website", "backend/src", "backend/scripts", "backend/signatures"]
     inventory = git("ls-tree", "-r", "-z", "--name-only", commit, "--", *roots).decode().split("\0")
     required.update(p for p in inventory if valid_path(p))
     if PUBLIC_VERSION in inventory:
@@ -59,6 +64,7 @@ def input_files(commit):
         raise ValueError("Add missing runtime inputs: " + ", ".join(sorted(missing)))
     tree = git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *names)
     payload = {}
+    total_size = 0
     for entry in tree.split(b"\0"):
         if not entry:
             continue
@@ -67,7 +73,13 @@ def input_files(commit):
         name = raw_name.decode()
         if mode not in (b"100644", b"100755") or kind != b"blob" or name not in names:
             raise ValueError("Release inputs must be regular tracked files: " + name)
+        size = int(git("cat-file", "-s", oid.decode()))
+        total_size += size
+        if size > 12 * 1024**2 or total_size > 64 * 1024**2:
+            raise ValueError("Runtime payload exceeds the reviewed size limits: " + name)
         payload[name] = git("cat-file", "blob", oid.decode())
+        if payload[name].startswith(b"version https://git-lfs.github.com/spec/v1"):
+            raise ValueError("A Git LFS pointer cannot serve as runtime content: " + name)
     if set(names) != payload.keys():
         raise ValueError("Missing Git files: " + ", ".join(sorted(set(names) - payload.keys())))
     payload[PUBLIC_VERSION] = json_bytes({"commit": commit})

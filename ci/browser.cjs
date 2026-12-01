@@ -20,6 +20,17 @@ async function run() {
   const express = fromBundle("express");
   const host = express();
   const { createApp } = fromBundle("./src/app");
+  // This listener exists only on loopback. Exercise the two actual ingress
+  // overlays using the public hostname, preserving the versioned dashboard API client.
+  const landing = express.static(path.join(root, "frontend/landing"));
+  const layout = express.static(path.join(root, "frontend/layout"));
+  host.use((req, res, next) => {
+    if (req.hostname !== "app.coinflipdefense.com") return next();
+    if (req.path === "/" || !Object.hasOwn(req.query, "v")) {
+      return landing(req, res, () => layout(req, res, next));
+    }
+    return layout(req, res, next);
+  });
   host.use(express.static(website));
   host.use(createApp());
   const server = host.listen(0, "127.0.0.1");
@@ -50,6 +61,27 @@ async function run() {
       assert(await page.locator("body").innerText());
       assert(await page.locator('link[rel="stylesheet"]').count());
       assert(await page.evaluate(() => [...document.styleSheets].some(sheet => sheet.cssRules.length > 0)));
+    }
+    const publicOrigin = "https://app.coinflipdefense.com";
+    const overlay = await browser.newPage({serviceWorkers: "block"});
+    overlay.on("pageerror", error => errors.push(error.message));
+    await overlay.route("**/*", async route => {
+      const u = new URL(route.request().url());
+      if (u.origin !== publicOrigin) return route.abort();
+      const response = await overlay.request.get(origin + u.pathname + u.search, {
+        headers: {host: "app.coinflipdefense.com"}, maxRedirects: 0,
+      });
+      await route.fulfill({response});
+    });
+    const landingResponse = await overlay.goto(publicOrigin);
+    assert.equal(crypto.createHash("sha256").update(await landingResponse.body()).digest("hex"), manifest.sha256["frontend/landing/index.html"]);
+    await overlay.getByRole("button", {name: "Sign in with Google"}).waitFor();
+    assert.equal(await overlay.locator("input[type=password]:visible").count(), 0);
+    for (const [asset, expected] of Object.entries(manifest.sha256).filter(([name]) => name.startsWith("frontend/"))) {
+      const publicPath = "/" + asset.split("/").slice(2).join("/");
+      const response = await overlay.request.get(origin + publicPath, {headers: {host: "app.coinflipdefense.com"}});
+      assert.equal(response.status(), 200, publicPath);
+      assert.equal(crypto.createHash("sha256").update(await response.body()).digest("hex"), expected, asset);
     }
     assert.deepEqual(errors, []);
     console.log("Packaged API, landing page, dashboard, styles, HTML hashes and version passed.");
