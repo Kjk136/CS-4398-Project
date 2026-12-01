@@ -1,0 +1,13 @@
+services:
+  proxy:
+    volumes:
+      - type: bind
+        source: /opt/cfd-fork-preview/control/Caddyfile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/cfd-fork-preview/preview
+        target: /srv/cfd-fork
+        read_only: true
+        bind: {create_host_path: false}
