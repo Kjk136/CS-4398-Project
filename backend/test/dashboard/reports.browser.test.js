@@ -337,7 +337,7 @@ test("Home upload persists a scan and opens Reports through the real backend API
   const context = await browser.newContext();
   t.after(async () => {
     await context.close();
-    queue.stop();
+    await queue.stop();
     await new Promise(resolve => apiServer.close(resolve));
     while (queue.stats().active) await new Promise(resolve => setTimeout(resolve, 50));
     await db.close();
@@ -352,8 +352,26 @@ test("Home upload persists a scan and opens Reports through the real backend API
   await page.locator('input[type="file"]').setInputFiles({ name: "synthetic-stored-fixture.exe", mimeType: "application/octet-stream", buffer: Buffer.from("Synthetic dashboard fixture; mock analyzer only.") });
   await page.evaluate(() => sendOff());
   await page.waitForSelector("#view-results:not([hidden])");
+  const reportLink = await page.locator("#view-results").getAttribute("href");
+  const expectedReport = new URL(reportLink, page.url());
+  assert.match(expectedReport.search, /^\?sample_id=\d+$/);
+  const diagnostics = [];
+  page.on("pageerror", error => diagnostics.push(error.message));
+  page.on("response", response => {
+    if (new URL(response.url()).origin === apiOrigin && response.status() >= 400) {
+      diagnostics.push(response.status() + " " + new URL(response.url()).pathname);
+    }
+  });
   await page.locator("#view-results").click();
-  await page.waitForSelector("#scan-content:not([hidden])");
+  try {
+    await page.waitForURL(expectedReport.href);
+    await page.locator("#scan-content:not([hidden])").waitFor();
+  } catch (error) {
+    const message = await page.locator("#detail-message").allTextContents();
+    throw new Error("Saved report navigation failed: " + JSON.stringify({
+      url: page.url(), expected: expectedReport.href, message, diagnostics,
+    }), { cause: error });
+  }
   await page.waitForFunction(() => /Windows Sandbox (incomplete|failed)/i.test(document.getElementById("job-status")?.textContent));
   assert.equal(await page.locator("#sample-name").innerText(), "synthetic-stored-fixture.exe");
   const response = await context.request.get(apiOrigin + "/api/samples?limit=20&offset=0");

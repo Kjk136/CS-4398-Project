@@ -33,7 +33,7 @@ jobs:
           POSTGRES_DB: cfd_ci
         ports:
           - 5432/tcp
-        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+        options: --health-cmd "pg_isready -U postgres -d cfd_ci" --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Enforce the fork release PR source
         if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -118,7 +118,7 @@ jobs:
         run: |
           digest=$(sha256sum "$RUNNER_TEMP/candidate.tar" | cut -d ' ' -f 1)
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
-          echo "Tested \`$GITHUB_SHA\` Ã‚Â· candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Tested \`$GITHUB_SHA\` Ãƒâ€šÃ‚Â· candidate.tar SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain tested main candidate
         id: upload
         if: github.repository == 'Kjk136/CS-4398-Project' && github.event_name == 'push' && github.ref == 'refs/heads/main'
